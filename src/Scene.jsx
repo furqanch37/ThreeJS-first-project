@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect  } from "react";
-import { Canvas, useThree} from "@react-three/fiber";
+import { useState, useRef, useEffect } from "react";
+import { Canvas, useThree } from "@react-three/fiber";
 import { OrbitControls, TransformControls } from "@react-three/drei";
 import * as THREE from "three";
 import { MdOpenWith, MdRotateRight, MdZoomOutMap, MdPanTool, MdZoomIn } from "react-icons/md";
@@ -110,18 +110,27 @@ export default function Scene() {
     }
   };
 
-  const handleModelLoaded = (model) => {
-    placeOnGround(model);
-    setUploadedModel(model);
-    setTransformMode("translate");
+const handleModelLoaded = (model) => {
+  const pivot = wrapWithCenterPivotAndPlaceOnGround(model);
 
-    // Save original transform for reset
-    originalTransform.current = {
-      position: model.position.clone(),
-      rotation: model.rotation.clone(),
-      scale: model.scale.clone(),
-    };
+  // get bounding box center in world space
+  const box = new THREE.Box3().setFromObject(model);
+  const center = box.getCenter(new THREE.Vector3());
+
+  // move pivot to ground (already in your helper)
+  setUploadedModel(pivot);
+
+  // 👇 store center for later (for TransformControls)
+  pivot.userData.center = center;
+
+  setTransformMode("translate");
+
+  originalTransform.current = {
+    position: pivot.position.clone(),
+    rotation: pivot.rotation.clone(),
+    scale: pivot.scale.clone(),
   };
+};
 
   // Add reset view handler
   const handleResetView = () => {
@@ -149,67 +158,81 @@ export default function Scene() {
   };
 
   function Selection({ uploadedModel }) {
-  const { camera, gl, scene } = useThree();
-  const raycaster = useRef(new THREE.Raycaster());
-  const mouse = useRef(new THREE.Vector2());
-  const [selected, setSelected] = useState(null);
+    const { camera, gl, scene } = useThree();
+    const raycaster = useRef(new THREE.Raycaster());
+    const mouse = useRef(new THREE.Vector2());
+    const [selected, setSelected] = useState(null);
 
-  useEffect(() => {
-    const handleClick = (event) => {
-      // Convert mouse pos to normalized device coords (-1 to +1)
-      const rect = gl.domElement.getBoundingClientRect();
-      mouse.current.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      mouse.current.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    useEffect(() => {
+      const handleClick = (event) => {
+        // Convert mouse pos to normalized device coords (-1 to +1)
+        const rect = gl.domElement.getBoundingClientRect();
+        mouse.current.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+        mouse.current.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-      raycaster.current.setFromCamera(mouse.current, camera);
+        raycaster.current.setFromCamera(mouse.current, camera);
 
-      // Check intersections
-      const intersects = raycaster.current.intersectObject(uploadedModel, true);
+        // Check intersections
+        const intersects = raycaster.current.intersectObject(uploadedModel, true);
 
-      if (intersects.length > 0) {
-        const clicked = intersects[0].object;
+        if (intersects.length > 0) {
+          const clicked = intersects[0].object;
 
-        // Reset old selection
-        if (selected && selected.material) {
-          selected.material.emissive?.setHex(0x000000);
-        }
-
-        // Highlight new
-        if (clicked.material) {
-          if (!clicked.material.emissive) {
-            clicked.material = new THREE.MeshStandardMaterial({
-              color: clicked.material.color,
-              emissive: 0xff0000, // highlight
-            });
-          } else {
-            clicked.material.emissive.setHex(0xff0000);
+          // Reset old selection
+          if (selected && selected.material) {
+            selected.material.emissive?.setHex(0x000000);
           }
+
+          // Highlight new
+          if (clicked.material) {
+            if (!clicked.material.emissive) {
+              clicked.material = new THREE.MeshStandardMaterial({
+                color: clicked.material.color,
+                emissive: 0xff0000, // highlight
+              });
+            } else {
+              clicked.material.emissive.setHex(0xff0000);
+            }
+          }
+
+          setSelected(clicked);
         }
+      };
 
-        setSelected(clicked);
-      }
-    };
+      gl.domElement.addEventListener("click", handleClick);
+      return () => gl.domElement.removeEventListener("click", handleClick);
+    }, [camera, gl, uploadedModel, selected]);
 
-    gl.domElement.addEventListener("click", handleClick);
-    return () => gl.domElement.removeEventListener("click", handleClick);
-  }, [camera, gl, uploadedModel, selected]);
+    return null;
+  }
 
-  return null;
-}
-
-
-  // ✅ helper to center objects in the scene
-  const placeOnGround = (obj) => {
+useEffect(() => {
+  if (transformRef.current && uploadedModel) {
+    const box = new THREE.Box3().setFromObject(uploadedModel);
+    const center = box.getCenter(new THREE.Vector3());
+    transformRef.current.position.copy(center);
+  }
+}, [uploadedModel, transformMode]);
+  // ✅ Helper: wrap object in a pivot centered at its bounding box center and place on ground
+  const wrapWithCenterPivotAndPlaceOnGround = (obj) => {
     const box = new THREE.Box3().setFromObject(obj);
     const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
 
-    obj.position.x -= center.x;
-    obj.position.z -= center.z;
-    obj.position.y -= box.min.y;
+    // Create a pivot at world origin first
+    const pivot = new THREE.Group();
 
-    // Add axes at the model center
-    const axes = new THREE.AxesHelper(5);
-    obj.add(axes);
+    // Move the object so its bounding box center sits at the pivot origin
+    obj.position.sub(center);
+
+    // Add object under pivot
+    pivot.add(obj);
+
+    // Place the pivot so that the object's center is at (0, size.y/2, 0)
+    // which positions the model on the ground and keeps controls at center
+    pivot.position.set(0, size.y / 2, 0);
+
+    return pivot;
   };
 
 
@@ -282,21 +305,21 @@ export default function Scene() {
         <hemisphereLight intensity={0.35} />
         <directionalLight position={[5, 5, 5]} intensity={1.2} castShadow />
 
-        {/* Helpers */}
         <primitive object={new THREE.GridHelper(50, 50, 0x444444, 0x888888)} />
 
-      {uploadedModel && (
-  <>
-    <TransformControls ref={transformRef} mode={transformMode}>
-      <primitive object={uploadedModel} />
-    </TransformControls>
-
-    {/* ✅ Selection Raycaster */}
-    <Selection uploadedModel={uploadedModel} />
-  </>
+       {uploadedModel && (
+  <TransformControls
+    ref={transformRef}
+    mode={transformMode}
+    position={uploadedModel.userData.center} // 👈 force gizmo to model center
+  >
+    <primitive object={uploadedModel} scale={1} />
+  </TransformControls>
 )}
 
-        {/* OrbitControls with dynamic mode */}
+        {/* ✅ Selection logic injected */}
+        {uploadedModel && <Selection uploadedModel={uploadedModel} />}
+
         <OrbitControls
           ref={orbitRef}
           makeDefault
@@ -305,14 +328,19 @@ export default function Scene() {
           enableZoom={orbitMode === "zoom"}
           mouseButtons={{
             LEFT: orbitMode === "rotate" ? THREE.MOUSE.ROTATE :
-              orbitMode === "pan" ? THREE.MOUSE.PAN :
-                null,
+              orbitMode === "pan" ? THREE.MOUSE.PAN : null,
             RIGHT: null,
             MIDDLE: null,
           }}
         />
-
       </Canvas>
+
     </>
   );
 }
+
+
+
+
+
+
